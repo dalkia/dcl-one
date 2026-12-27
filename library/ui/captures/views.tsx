@@ -919,12 +919,23 @@ const SHOP_STEPS: readonly CaptureView[] = [
   {
     id: 'shop/steps/accept-authorize',
     title: "Accepting an offer: authorizing the collection's items, the first step",
-    shows: ['Authorize the sale', 'Only the first time for this collection'],
+    shows: ['Authorize the sale', 'on Polygon to transfer your items of this collection'],
     render: () =>
       inSteps('Accept offer', 'Authorize', {
         ...SELL_STEPS,
         at: 'authorize',
         permission: { of: 'collection', contract: MARKETPLACE, chain: 'Polygon' }
+      })
+  },
+  {
+    id: 'shop/steps/accept-authorize-ethereum',
+    title: "Accepting an offer on Ethereum: authorizing the collection's items has a network fee",
+    shows: ['Authorize the sale', 'Nothing is sold yet: you only pay the network fee.'],
+    render: () =>
+      inSteps('Accept offer', 'Authorize', {
+        ...SELL_STEPS,
+        at: 'authorize',
+        permission: { of: 'collection', contract: MARKETPLACE, chain: 'Ethereum', networkFee: true }
       })
   },
   {

@@ -16,6 +16,8 @@ type PermissionOn = {
   contract: { name: string; href?: string }
   /** The network it is on, such as "Polygon". */
   chain: string
+  /** Authorizing has a network fee, as it has on Ethereum. */
+  networkFee?: boolean
 }
 
 /**
@@ -23,16 +25,19 @@ type PermissionOn = {
  * moving every item of one collection, until the account turns it off. Amounts are whole MANA to show, such as "180".
  */
 export type ShopPermission =
+  | (PermissionOn & { of: 'mana'; total: string } & (
+        | {
+            for: 'offer'
+            /** An offer's permission covers every open offer: this one's part of the total and the others'. */
+            parts?: { offer: string; others: string }
+          }
+        | { for: 'purchase' }
+      ))
   | (PermissionOn & {
-      of: 'mana'
-      for: 'offer' | 'purchase'
-      total: string
-      /** An offer's permission covers every open offer: this one's part of the total and the others'. */
-      parts?: { offer: string; others: string }
-      /** Authorizing has a network fee, as it has on Ethereum. */
-      networkFee?: boolean
+      of: 'collection'
+      /** LAND and NAMEs have no collection their owner knows of: they are named instead. */
+      sells?: 'parcel' | 'estate' | 'name'
     })
-  | (PermissionOn & { of: 'collection' })
 
 export type ShopAuthorizeStepsProps = {
   /** The steps, for a screen reader: "Your offer's steps". */
@@ -63,6 +68,14 @@ const MANA_USE = {
   purchase: { use: 'for this purchase', only: 'Only what this purchase needs' }
 } as const
 
+/** What a sale's permission covers: all of it, one of it, and what it is given for the first time. */
+const SOLD = {
+  collection: { all: 'items of this collection', one: 'item of this collection', first: 'this collection' },
+  parcel: { all: 'parcels', one: 'parcel', first: 'your parcels' },
+  estate: { all: 'Estates', one: 'Estate', first: 'your Estates' },
+  name: { all: 'NAMEs', one: 'NAME', first: 'your NAMEs' }
+} as const
+
 /** What Authorize does: its title, the line under it, and what it covers. */
 function says(permission: ShopPermission) {
   const contract = <ShopContractLink {...permission.contract} />
@@ -71,12 +84,15 @@ function says(permission: ShopPermission) {
       title: 'Authorize the sale',
       lead: (
         <>
-          First, authorize the {contract} on {permission.chain} to transfer your items of this collection when you sell them.
+          First, authorize the {contract} on {permission.chain} to transfer your {SOLD[permission.sells ?? 'collection'].all} when you sell them.
+          {permission.networkFee ? ' Nothing is sold yet: you only pay the network fee.' : null}
         </>
       ),
-      only: 'Only the first time for this collection'
+      parts: undefined,
+      only: `Only the first time for ${SOLD[permission.sells ?? 'collection'].first}`
     }
   const { use, only } = MANA_USE[permission.for]
+  const parts = permission.for === 'offer' ? permission.parts : undefined
   return {
     title: 'Authorize MANA',
     lead: (
@@ -85,7 +101,8 @@ function says(permission: ShopPermission) {
         {permission.networkFee ? 'No MANA is charged now: you only pay the network fee.' : 'Nothing is charged now.'}
       </>
     ),
-    only: permission.parts ? 'Only what your offers need' : only
+    parts,
+    only: parts ? 'Only what your offers need' : only
   }
 }
 
@@ -97,7 +114,7 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   useEffect(() => ref.current?.focus(), [at, waiting])
   const steps = ['Authorize', action]
   const number = at === 'authorize' ? 1 : 2
-  const { title, lead, only } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined }
+  const { title, lead, only, parts } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined, parts: undefined }
   const settings = (
     <a
       className={styles.settings}
@@ -125,12 +142,15 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
         </Alert>
       ) : props.permission.of === 'collection' ? (
         <Alert tone="info" title={only}>
-          It covers every item of this collection in your account, until you turn it off in {settings}.
+          It covers every {SOLD[props.permission.sells ?? 'collection'].one} in your account, until you turn it off in {settings}.{' '}
+          {props.permission.sells
+            ? `Any other ${SOLD[props.permission.sells].one} listings you still have can be bought again at their prices.`
+            : 'Any other listings you still have in this collection can be bought again at their prices.'}
         </Alert>
       ) : (
         <Alert tone="info" title={only}>
           Up to {props.permission.total} MANA
-          {props.permission.parts ? `: ${props.permission.parts.offer} for this offer and ${props.permission.parts.others} for your other open offers.` : '.'} {change}
+          {parts ? `: ${parts.offer} for this offer and ${parts.others} for your other open offers.` : '.'} {change}
         </Alert>
       )}
       {props.status}
