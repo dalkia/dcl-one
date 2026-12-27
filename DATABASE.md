@@ -9541,6 +9541,18 @@ WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_a
 Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
 name, then build it again.
 
+## Trade expiration on writes
+
+`POST /v1/trades` accepts NFT listings and bids expiring at
+most 730 days after the server checks the request. The limit includes the
+last millisecond, even for trades that become effective later. Primary
+item orders (`public_item_order`) have no upper limit. They still require
+a collection item and its creator's signature. The check runs before
+insertion and adds no database reads. Existing rows,
+the upstream mirror and the marketplace-server import keep their original
+expirations. A signature issued elsewhere remains visible under the usual
+read rules until it expires or is closed.
+
 ## Trades mirror status counts
 
 Workload: `GET /v1/trades-mirror`, which the Shop's discovery pages call on
