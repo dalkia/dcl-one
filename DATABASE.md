@@ -6591,10 +6591,23 @@ analytics, commits the ban, and removes its requests. A later failure preserves
 completed stages; voice eviction, member-status publication and the ban
 notification follow successful request removal. These are separate statements
 on the existing pool, with no transaction around external delivery. Updating a
-community commits its fields before thumbnail and place changes. Place removal
-and insertion commit separately. Changing privacy to public then accepts
-non-banned join requests in its own transaction: membership insertion and request
-deletion roll back together on failure, while the earlier privacy change stays.
+community commits its fields before thumbnail and place changes. A change to
+public comes last, in one transaction with the acceptance of non-banned join
+requests: privacy, membership insertion and request deletion roll back together
+on failure, and a repeated update does them again. That transaction takes the
+membership lock, locks the community row and writes only when `updated_at` is
+still the one the update's first statement stored: after a later edit it answers
+409, after a suspension or deletion 404, and accepts nobody. An update that sends
+the privacy it read writes none, so a change made meanwhile stays. A signed
+update to public takes the same locks, answers the same 404 and accepts the
+requests too, but stores all its fields in that one transaction: it has no
+earlier statement, so it compares no `updated_at` and answers no 409. The
+accepted members' notifications and statuses follow in a task of its own, after
+the answer, for at most 8 communities and 4 members of each at a time. One read
+by key before each turn leaves out who is no longer a member and everyone of a
+closed community; a member who is not online is told alone, without a read of
+the roster. A new request reads the community's privacy and the ban again under
+the membership lock.
 The atomic join-and-remove-requests operation remains separate from these
 workflows. Trigger-injected regressions cover one affected member, like and
 request, plus place replacement; they do not measure concurrent cutover or
