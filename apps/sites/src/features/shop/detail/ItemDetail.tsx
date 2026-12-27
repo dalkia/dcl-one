@@ -59,6 +59,7 @@ import {
   fetchClassicItemOrders,
   fetchItemMeta,
   fetchItemResales,
+  fetchUnlistedTokenResale,
   fetchOwnedItemCount,
   fetchOwnedToken,
   fetchTokenById,
@@ -419,8 +420,11 @@ export default function ItemDetail() {
   const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
   const resalesQ = useShopQuery(salesKey && ["item-resales", ...salesKey], (signal) => fetchItemResales(...salesKey!, shopReads(signal)), { staleMs: 0 });
   const classicQ = useShopQuery(salesKey && ["classic-orders", ...salesKey], (signal) => fetchClassicItemOrders(...salesKey!, shopReads(signal)), { staleMs: 0 });
-  const tokenResale: UnifiedListing | null =
+  const listedResale =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
+  // With no token row only its resale names the token, and the item's list stops at its cheapest ones: past them, it is looked for alone.
+  const unlistedQ = useShopQuery(salesKey && tokenSettledEmpty && resalesQ.data && !listedResale ? ["token-resale", ...salesKey, routeTokenId!] : null, (signal) => fetchUnlistedTokenResale(...salesKey!, routeTokenId!, shopReads(signal)), { staleMs: 0 });
+  const tokenResale: UnifiedListing | null = listedResale ?? (tokenSettledEmpty ? (unlistedQ.data ?? null) : null);
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
   // asset on its chain: both are passed or read by contract and ID alone.
   const shownRow = token ?? tokenResale ?? listing;
@@ -515,7 +519,7 @@ export default function ItemDetail() {
   const asset: AssetId | null = purchase.kind === "ready" ? purchase.asset : null;
   // While no row names the purchase, the reads that would: still out (the panel waits), settled with no row (nothing to
   // sell), or failed (the panel's failed state, whose retry reads them again).
-  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ] : [])] : [listingQ];
+  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ, unlistedQ] : [])] : [listingQ];
   // A token read out again over a cached empty answer is still reading.
   const identityReading = identityReads.some((q) => q.isLoading) || (isTokenRoute && !token && tokenQ.isFetching);
   const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
@@ -616,7 +620,7 @@ export default function ItemDetail() {
     [rail.items],
   );
   // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
-  // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
+  // the cheapest resale, MANA only; it reaches whoever sees resales, signed-out visitors included.
   const openResales = () => openActivity("listings");
   const openActivity = (tab: ActivityTab) => {
     setActivityTab(tab);
@@ -767,8 +771,9 @@ export default function ItemDetail() {
   }, [current]);
 
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
-  // item is gone while the listing couldn't be read.
-  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? null);
+  // item is gone while the listing couldn't be read. Nor can an empty listing while the metadata, which alone would name
+  // the item then, couldn't.
+  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);

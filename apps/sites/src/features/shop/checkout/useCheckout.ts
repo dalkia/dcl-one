@@ -19,13 +19,13 @@ import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
 import { manaRelayed, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
-import { bindTopUpReturn, stashTopUpReturn } from "../credits/returns";
+import { bindTopUpReturn, stashCartTopUp, takePressedCart } from "../credits/returns";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { grantDirect, type DirectGrantLeg } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
-import { RESUME_CART_KEY, reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
+import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
@@ -231,7 +231,22 @@ export const OFF_MARKET = "Resales can't be bought in the Shop right now. Remove
 const OFF_ACCOUNT = "Some items can't be bought with your account. See the note on each item.";
 const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
+/** How long a checkout resumed after a sign-in or a top-up may wait for its prices and balances before it needs a press. */
+const RESUME_WITHIN_MS = 60_000;
 const RUNNING = "Purchase in progress…";
+
+/** What Checkout is pressed on: each line, how many of it, how it is paid and at what price. Null while a line has no such price. */
+export function checkoutTerms(lines: readonly CartLine[], offers: Record<string, PurchaseOffer | null | undefined>, session: Session): string | null {
+  const terms: string[] = [];
+  for (const line of lines) {
+    const offer = offers[line.id];
+    const method = line.method ?? (offer ? ruleFor(offer, session).default : null);
+    const quote = offer && method && offerQuote(offer, method);
+    if (!quote) return null;
+    terms.push([line.id, line.quantity, quote.method, quote.method === "credits" ? quote.quoted : quote.amount].join("|"));
+  }
+  return terms.sort().join(",");
+}
 
 export function lineRule(line: CartLine, session: Session): Eligibility {
   const kind = line.listing.rentalId ? "rental" : assetKindOf(line.display.category ?? "");
@@ -248,6 +263,7 @@ function inProgress(state: PurchaseState | null): boolean {
 export function useCheckout(
   opts: {
     onComplete?(purchased: PurchasedLine[], results: Record<string, GroupResult>, groups: Pick<CartGroup, "keyId" | "key">[]): void;
+    /** Back from a top-up whose Credits arrived: the checkout goes on, if the cart is the one it left. */
     autoConfirm?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
@@ -740,12 +756,24 @@ export function useCheckout(
     if (moved) endReview();
   }, [allLines, checkout, offers, account, session, provider, wallet.accountMismatch, wallet.walletAccount, endReview]);
 
+  // Before the buyer leaves for a sign-in or a top-up: a price that moves meanwhile is then a change to accept, not one the
+  // resumed checkout pays unseen. The terms shown; null while a line has no price to compare: none was shown yet.
+  const keepShownTerms = useCallback(() => {
+    const priced = review.kind === "current" && revalidation.pricedFor === revalidationIdentity(allLines);
+    if (priced) for (const line of lines) services.cart.markSeen(line.id, offers[line.id] ?? null);
+    return checkoutTerms(allLines, priced ? offers : Object.fromEntries(allLines.map((l) => [l.id, l.seen])), session);
+  }, [review.kind, revalidation.pricedFor, allLines, lines, offers, session, services.cart]);
+
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
-  // `whole`: only if the last check of each price leaves every group standing. Nobody pressed for less.
+  // `whole`: only if the last check of each price leaves every group standing, and no further than a group that fails or
+  // is cancelled. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
-      stashResumeIntent({ type: "cart-checkout" });
+      const shown = keepShownTerms();
+      if (shown !== null) stashResumeIntent({ type: "cart-checkout", cart: shown });
+      // Pressed before a line had a price, Checkout is pressed again after the sign-in: an earlier press left behind doesn't stand for it.
+      else takeResumeIntent("cart-checkout");
       wallet.host?.onSignIn?.();
       return;
     }
@@ -778,6 +806,11 @@ export function useCheckout(
         existing = await releaseAuthorizing(d, existing);
         if (takenElsewhere()) return;
       }
+      // Another tab may have changed the cart since this one read it: the buyer sees that cart and presses again.
+      if (whole) {
+        services.cart.takeStored();
+        if (revalidationIdentity(services.cart.getSnapshot().lines) !== revalidationIdentity(allLines)) return;
+      }
       if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
       else {
         const keep = existing.groups.filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending");
@@ -794,14 +827,14 @@ export function useCheckout(
           const short = Math.max(0, result.topUp.requiredCents - result.topUp.balanceCents);
           setTopUp({ shortCents: short as UsdCents });
         }
-      });
+      }, { whole });
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;
       confirming.current = false;
       setRunning(false);
     }
-  }, [account, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf]);
+  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms]);
 
   /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
@@ -910,20 +943,23 @@ export function useCheckout(
     }
   }, [checkout, deps, services.cart, qc, finish]);
 
-  const [autoConfirm, setAutoConfirm] = useState(!!opts.autoConfirm);
+  const [autoConfirm, setAutoConfirm] = useState(false);
+  // This visit's alone, kept from its first render: the page clears it from the history entry before the account may be known.
+  const toppedUp = useRef(!!opts.autoConfirm);
+  // The terms Checkout was pressed on before the sign-in or the top-up. The account's own saved lines may join the cart
+  // meanwhile, and another tab may change it or accept a new price: none of that was on that screen, so the buyer presses again.
+  const pressedTerms = useRef<string | null>(null);
   const claimsCartResume = opts.claimsCartResume !== false;
   useEffect(() => {
     // The cart's hand-off (a sign-in or a top-up taken from the cart) belongs to the cart's checkout alone: a
     // checkout of its own, as Buy now's, would otherwise consume it and pay a basket the cart never confirmed.
     if (!account || !claimsCartResume) return;
-    let flagged = false;
-    try {
-      flagged = sessionStorage.getItem(RESUME_CART_KEY) !== null;
-      if (flagged) sessionStorage.removeItem(RESUME_CART_KEY);
-    } catch {
-      flagged = false;
-    }
-    if (takeResumeIntent("cart-checkout") || flagged) setAutoConfirm(true);
+    // Taken even when nothing was credited: a top-up the buyer walked away from never pays the cart later.
+    const topUpCart = takePressedCart(account);
+    const pressed = takeResumeIntent("cart-checkout")?.cart ?? (toppedUp.current ? topUpCart : null);
+    if (pressed === null) return;
+    pressedTerms.current = pressed;
+    setAutoConfirm(true);
   }, [account, claimsCartResume]);
   // A checkout whose every group is confirmed, found with its lines still in the cart (a reload between the last
   // confirmation and the lines' removal): the purchase is done, so it finishes as a run does, its lines receipted and
@@ -942,9 +978,9 @@ export function useCheckout(
   // account can't pay, say) ends it, and what is left waits for the buyer's own press. The cart is the account's own by
   // then, the lines added before the sign-in adopted.
   const resumedCart = useRef<string | null>(null);
-  // It buys all of that cart or none of it: a line this account can't pay, or one the finished price check didn't cover
+  // It starts only when it can take in all of that cart: a line this account can't pay, or one the finished price check didn't cover
   // (held back until the MANA balance arrived), leaves the rest to the buyer's press too.
-  const buysWholeCart = revalidation.pricedFor === revalidationIdentity(allLines) && allLines.every((l) => payableGroups.some((g) => g.lineIds.includes(l.id)));
+  const paysWholeCart = revalidation.pricedFor === revalidationIdentity(allLines) && allLines.every((l) => payableGroups.some((g) => g.lineIds.includes(l.id)));
   const cartIdentity = snapshot.account === (account?.toLowerCase() ?? null) && allLines.length > 0 ? revalidationIdentity(allLines) : null;
   useEffect(() => {
     if (!autoConfirm) {
@@ -957,11 +993,22 @@ export function useCheckout(
       setAutoConfirm(false);
       return;
     }
-    if (canConfirm && buysWholeCart && !running) {
+    // Accepting a change says the new prices are fine, not to buy: Checkout is pressed again.
+    if (review.kind === "changed") {
       setAutoConfirm(false);
-      void confirm({ whole: true });
+      return;
     }
-  }, [autoConfirm, cartIdentity, canConfirm, buysWholeCart, running, confirm]);
+    if (canConfirm && paysWholeCart && !running) {
+      setAutoConfirm(false);
+      if (checkoutTerms(allLines, offers, session) === pressedTerms.current) void confirm({ whole: true });
+    }
+  }, [autoConfirm, cartIdentity, allLines, offers, session, review.kind, canConfirm, paysWholeCart, running, confirm]);
+  // A purchase that starts long after the page came back surprises the buyer: past this, it waits for a press.
+  useEffect(() => {
+    if (!autoConfirm) return;
+    const late = setTimeout(() => setAutoConfirm(false), RESUME_WITHIN_MS);
+    return () => clearTimeout(late);
+  }, [autoConfirm]);
 
   return {
     wallet,
@@ -1013,11 +1060,8 @@ export function useCheckout(
     dismissTopUp: () => setTopUp(null),
     bindTopUp: bindTopUpReturn,
     stashForTopUp: () => {
-      stashTopUpReturn("/shop/cart");
-      try {
-        sessionStorage.setItem(RESUME_CART_KEY, "1");
-      } catch {
-      }
+      const shown = keepShownTerms();
+      stashCartTopUp(shown !== null && account ? { cart: shown, account } : null);
     },
   };
 }

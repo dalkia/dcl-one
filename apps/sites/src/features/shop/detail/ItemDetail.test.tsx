@@ -200,7 +200,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     const overrides: CatalogAnswers = {
       // No resale, and the classic order book down until the retry.
       "/v3/catalog/unified": async (url: URL) => {
-        if (url.searchParams.get("first") === "100") resaleReads++;
+        if (url.searchParams.get("listingType") === "secondary") resaleReads++;
         const answer = (await unified(url)) as { data: Array<{ tokenId?: unknown }>; total: number };
         const data = answer.data.filter((row) => !row.tokenId);
         return { ...answer, data, total: data.length };
@@ -688,28 +688,117 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(await screen.findByTestId("buy-resale")).toBeTruthy();
   });
 
-  it("should read an item's resales on the network of the listing it shows", async () => {
-    onTestFinished(marketplaceOn());
-    const row = { ...catalogFixtures.PRIMARY_WEARABLE, available: 0 };
-    const asked: (string | null)[] = [];
-    const sales = (rows: unknown[]) => (url: URL) => {
-      if (url.searchParams.get("listingType") === "secondary" || url.pathname.endsWith("/v1/orders")) {
-        asked.push(url.searchParams.get("network"));
-        return { data: [], total: 0 };
-      }
-      return { data: rows, total: rows.length };
+  describe("the network an item's sales are read on", () => {
+    const ON = { MATIC: { chainId: 137, network: "MATIC" }, ETHEREUM: { chainId: 1, network: "ETHEREUM" } };
+    const other = (n: keyof typeof ON) => (n === "MATIC" ? ON.ETHEREUM : ON.MATIC);
+    const recorded = (rows: unknown[]) => {
+      const asked = { resales: new Set<string | null>(), orders: new Set<string | null>() };
+      const overrides: CatalogAnswers = {
+        "/v3/catalog/unified": (url: URL) => {
+          if (url.searchParams.get("listingType") !== "secondary") return { data: rows, total: rows.length };
+          asked.resales.add(url.searchParams.get("network"));
+          return { data: [], total: 0 };
+        },
+        "/v1/orders": (url: URL) => {
+          asked.orders.add(url.searchParams.get("network"));
+          return { data: [], total: "0" };
+        },
+      };
+      return { asked, overrides };
     };
-    itemPage({
-      session: "web3",
-      overrides: {
-        // The metadata read names no network: here it answers with the Ethereum twin.
-        "/v1/items": { data: [{ ...ITEM_META, chainId: 1, network: "ETHEREUM" }], total: 1 },
-        "/v3/catalog/unified": sales([row]),
-        "/v1/orders": sales([]),
-      },
+    const only = (network: string) => ({ resales: new Set([network]), orders: new Set([network]) });
+
+    it.each(["MATIC", "ETHEREUM"] as const)("should be the shown listing's on an item page (%s)", async (network) => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([{ ...catalogFixtures.PRIMARY_WEARABLE, ...ON[network], available: 0 }]);
+      // The metadata read names no network: here it answers with the other network's twin.
+      itemPage({ session: "web3", overrides: { ...overrides, "/v1/items": { data: [{ ...ITEM_META, ...other(network) }], total: 1 } } });
+      await waitFor(() => expect(asked).toEqual(only(network)));
     });
-    await waitFor(() => expect(asked.length).toBeGreaterThanOrEqual(2));
-    expect(new Set(asked)).toEqual(new Set(["MATIC"]));
+
+    it.each(["MATIC", "ETHEREUM"] as const)("should be the item's own with nothing listed (%s)", async (network) => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([]);
+      itemPage({ session: "web3", overrides: { ...overrides, "/v1/items": { data: [{ ...ITEM_META, ...ON[network] }], total: 1 } } });
+      await waitFor(() => expect(asked).toEqual(only(network)));
+    });
+
+    it("should wait for the item's own row when nothing is listed and that row couldn't be read, with a retry", async () => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([]);
+      let down = true;
+      itemPage({
+        session: "web3",
+        overrides: {
+          ...overrides,
+          "/v1/items": () => {
+            if (down) throw new Error("down");
+            return { data: [{ ...ITEM_META, ...ON.ETHEREUM }], total: 1 };
+          },
+        },
+      });
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      asked.resales.clear();
+      asked.orders.clear();
+      down = false;
+      fireEvent.click(retry);
+      await waitFor(() => expect(asked).toEqual(only("ETHEREUM")));
+    });
+
+    it("should keep loading, with no error, while the listing is still being read and the item's own row couldn't be", async () => {
+      onTestFinished(marketplaceOn());
+      let answer: (listing: unknown) => void = () => {};
+      let failed = false;
+      itemPage({
+        session: "web3",
+        overrides: {
+          "/v3/catalog/unified": (url: URL) => (url.searchParams.get("listingType") === "secondary" ? { data: [], total: 0 } : new Promise((resolve) => (answer = resolve))),
+          "/v1/items": () => {
+            failed = true;
+            throw new Error("down");
+          },
+        },
+      });
+      await waitFor(() => expect(failed).toBe(true));
+      await act(() => new Promise((r) => setTimeout(r, 100)));
+      expect(screen.queryByTestId("item-error")).toBeNull();
+      await act(async () => answer({ data: [catalogFixtures.PRIMARY_WEARABLE], total: 1 }));
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.PRIMARY_WEARABLE.name);
+    });
+
+    it("should show a token with no row of its own from its resale, past the item's thousand cheapest", async () => {
+      onTestFinished(marketplaceOn());
+      const mine = 1000;
+      tokenPage({
+        session: "web3",
+        overrides: {
+          "/v1/nfts": { data: [], total: 0 },
+          "/v1/items": { data: [], total: 0 },
+          "/v3/catalog/unified": (url: URL) => {
+            if (url.searchParams.get("listingType") !== "secondary") return { data: [], total: 0 };
+            const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
+            const data = Array.from({ length: Math.min(first!, mine + 1 - skip!) }, (_, i) => ({ ...catalogFixtures.RESALE_WEARABLE, tokenId: skip! + i === mine ? TOKEN_ID : `9${skip! + i}`, tradeId: `trade-${skip! + i}` }));
+            return { data, total: mine + 1 };
+          },
+        },
+      });
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+    });
+
+    it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {
+      onTestFinished(marketplaceOn());
+      const row = catalogFixtures.tokenNft();
+      const { asked, overrides } = recorded([]);
+      tokenPage({
+        session: "web3",
+        overrides: {
+          ...overrides,
+          "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...ON[network], itemId: ITEM_ID }, order: null }], total: 1 } : { data: [], total: 0 }),
+        },
+      });
+      await waitFor(() => expect(asked).toEqual(only(network)));
+    });
   });
 
   it("should show up to three related items on sale, each linking to its page, with View all", async () => {

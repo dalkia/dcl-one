@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
 import {
   fetchClassicItemOrders,
   fetchItemMeta,
   fetchItemResales,
+  fetchUnlistedTokenResale,
   fetchOwnedItemCount,
   fetchTokenById,
   fetchUnifiedListingForItem,
@@ -328,7 +329,8 @@ describe("the detail reads", () => {
       expect(url.searchParams.get("network")).toBe("ETHEREUM");
       const skip = Number(url.searchParams.get("skip") ?? 0);
       // A listing made since the first page moves its last row onto the second one too.
-      return { data: rows.slice(skip && skip - 1, skip + 100), total: rows.length };
+      const total = url.pathname.endsWith("/v1/orders") ? String(rows.length) : rows.length;
+      return { data: rows.slice(skip && skip - 1, skip + 100), total };
     };
     const many = Array.from({ length: 150 }, (_, i) => i + 1);
     const client = catalogClient("ok", {
@@ -339,6 +341,26 @@ describe("the detail reads", () => {
     const tokens = many.map(String);
     expect((await fetchItemResales(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
     expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
+  });
+
+  it("reads a thousand of an item's listings at most, the cheapest ones", async () => {
+    const page = (row: (n: number) => unknown) =>
+      vi.fn((url: URL) => {
+        const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
+        return { data: Array.from({ length: first! }, (_, i) => row(skip! + i)), total: "5000" };
+      });
+    const unified = page((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }));
+    const orders = page((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }));
+    const opts = { client: catalogClient("ok", { "/v3/catalog/unified": unified, "/v1/orders": orders }), creatorSales: OFF };
+    const cheapest = Array.from({ length: 1000 }, (_, i) => String(i));
+    expect((await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
+    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
+    expect([unified.mock.calls.length, orders.mock.calls.length]).toEqual([1, 10]);
+    // A token past them is still found, looked for alone.
+    unified.mockClear();
+    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2500", opts)).toMatchObject({ tokenId: "2500", tradeId: "trade-2500" });
+    expect(unified).toHaveBeenCalledTimes(2);
+    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "9999", opts)).toBeNull();
   });
 
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {
