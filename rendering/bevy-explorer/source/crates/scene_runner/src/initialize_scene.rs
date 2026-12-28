@@ -2549,6 +2549,12 @@ pub fn process_scene_lifecycle(
     }
     drop(keep_entities);
 
+    // Run once after the queued scene despawns, before spawning replacements.
+    #[cfg(target_arch = "wasm32")]
+    if !removed_hashes.is_empty() {
+        commands.queue(World::shrink_empty_tables);
+    }
+
     for removed_hash in removed_hashes {
         live_scenes.scenes.remove(removed_hash);
     }

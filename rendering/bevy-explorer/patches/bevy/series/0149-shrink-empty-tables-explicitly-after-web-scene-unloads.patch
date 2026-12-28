@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000
+Subject: Shrink empty tables explicitly after web scene unloads
+Date: 1980-01-01T00:00:00+00:00
+
+---
+diff --git a/crates/bevy_ecs/src/storage/table/mod.rs b/crates/bevy_ecs/src/storage/table/mod.rs
+index 0f80b77f513c41484130c07ceafd6697622a28bb..d908cfb0324076e00f4c48b1ba4ad16b6b3b7157 100644
+--- a/crates/bevy_ecs/src/storage/table/mod.rs
++++ b/crates/bevy_ecs/src/storage/table/mod.rs
+@@ -701,6 +701,28 @@ pub(crate) struct TableMoveResult {
+     pub new_row: TableRow,
+ }
+ 
++#[cfg(any(target_arch = "wasm32", test))]
++impl crate::world::World {
++    /// Give back storage from large empty tables after a batch of despawns.
++    /// Call explicitly so tables that refill every frame keep their allocations.
++    pub fn shrink_empty_tables(&mut self) {
++        for table in &mut self.storages.tables.tables {
++            if !table.entities.is_empty() || table.capacity() < 512 {
++                continue;
++            }
++
++            let old = NonZeroUsize::new(table.capacity()).unwrap();
++            table.entities.shrink_to(64);
++            let new = NonZeroUsize::new(table.capacity()).unwrap();
++            if new != old {
++                // SAFETY: No rows are live. All columns still have the old
++                // capacity and must follow the vector's actual new capacity.
++                unsafe { table.realloc_columns(old, new) };
++            }
++        }
++    }
++}
++
+ impl Tables {
+     /// Returns the number of [`Table`]s this collection contains
+     #[inline]
+@@ -832,6 +854,37 @@ mod tests {
+     #[derive(Component)]
+     struct W<T>(T);
+ 
++    #[test]
++    fn shrink_empty_tables_after_despawn() {
++        use crate::world::World;
++
++        let mut world = World::new();
++        for count in [256, 257, 1024] {
++            let mut ids: Vec<_> = (0..count)
++                .map(|i| world.spawn((W(i), W(()))).id())
++                .collect();
++            let survivor = ids.swap_remove(0);
++            let table = world.entity(survivor).archetype().table_id();
++            let capacity = |world: &World| world.storages().tables.get(table).unwrap().capacity();
++            let full = capacity(&world);
++            for entity in ids {
++                assert!(world.despawn(entity));
++            }
++            world.shrink_empty_tables();
++            assert_eq!(capacity(&world), full);
++            assert_eq!(world.get::<W<i32>>(survivor).unwrap().0, 0);
++
++            // Ordinary despawns keep the allocation for the next frame.
++            assert!(world.despawn(survivor));
++            assert_eq!(capacity(&world), full);
++            let last = world.spawn((W(42), W(()))).id();
++            world.commands().entity(last).despawn();
++            world.commands().queue(World::shrink_empty_tables);
++            world.flush();
++            assert_eq!(capacity(&world), if full >= 512 { 64 } else { full });
++        }
++    }
++
+     #[test]
+     fn only_one_empty_table() {
+         let components = Components::default();
