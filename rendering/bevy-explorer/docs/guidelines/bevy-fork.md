@@ -276,12 +276,14 @@ across workers:
 
 ## ECS, app and scene
 
-- On wasm32, `World::shrink_empty_tables` returns excess storage from empty ECS tables.
-  Explorer queues it once on the main world after a batch of scene despawns. Ordinary
-  despawns keep their allocation, including temporary render entities rebuilt each frame.
-  A table with capacity for at least 512 entities shrinks toward 64 slots. Capacity
-  can reach 512 after just 257 rows when the vector doubles. Component and tick columns
-  follow the vector's actual capacity. Loading another large scene can grow them again.
+- `World::shrink_table_to` and `World::shrink_archetype_to`
+  ([upstream #26421](https://github.com/bevyengine/bevy/pull/26421), **throwaway**).
+  The 0.16 port uses `ThinColumn`, the existing array layout helpers and `usize` capacities.
+  On web, Explorer checks main-world tables and archetypes independently after a batch of
+  scene despawns. Empty ones with capacity for at least 512 entities shrink toward 64 slots.
+  A vector can reach 512 slots after just 257 rows. Component and tick columns follow the
+  table's actual capacity. Loading another large scene can grow the allocations again.
+  Ordinary despawns and the render world keep their capacity.
 - `HierarchyPropagatePlugin`, `Propagate<C>`, `PropagateStop<C>`, `PropagateOver<C>` (upstream
   #17575): propagate a component down the hierarchy.
 - `children!` accepts more than twelve children (upstream #18865, #21099).
