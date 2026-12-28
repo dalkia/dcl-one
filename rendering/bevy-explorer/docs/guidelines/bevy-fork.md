@@ -276,6 +276,13 @@ across workers:
 
 ## ECS, app and scene
 
+- On wasm32, a scene unload can leave large allocations in empty ECS tables and component
+  removal buffers. Despawning the last row of a table with room for at least 512 entities
+  shrinks the entity vector toward 64 slots. All component and tick columns follow its actual
+  capacity. Moving a component between tables leaves capacity alone. After the removal buffers
+  rotate, if both are empty, the recycled buffer shrinks toward 64 slots when it has at least
+  1,024. Event counters stay intact. The gap between thresholds and retained slots lets small
+  groups reuse storage. Large groups can incur reallocation on their next visit.
 - `HierarchyPropagatePlugin`, `Propagate<C>`, `PropagateStop<C>`, `PropagateOver<C>` (upstream
   #17575): propagate a component down the hierarchy.
 - `children!` accepts more than twelve children (upstream #18865, #21099).

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000
+Subject: Release large empty ECS tables and removal buffers on wasm32
+Date: 1980-01-01T00:00:00+00:00
+
+---
+diff --git a/crates/bevy_ecs/src/removal_detection.rs b/crates/bevy_ecs/src/removal_detection.rs
+index 64cc63a7ce2540b249d59cfb9c7eb362b993bbb0..7d412b40cf4faaef96855432979993fa79396c93 100644
+--- a/crates/bevy_ecs/src/removal_detection.rs
++++ b/crates/bevy_ecs/src/removal_detection.rs
+@@ -79,6 +79,13 @@ impl RemovedComponentEvents {
+     pub fn update(&mut self) {
+         for (_component_id, events) in self.event_sets.iter_mut() {
+             events.update();
++            // On web a mass despawn can leave thousands of slots per component.
++            // Only trim the recycled buffer after a quiet update. Keep both event
++            // sequence numbers so existing readers can follow the next removal.
++            #[cfg(target_arch = "wasm32")]
++            if events.is_empty() && events.events_b.capacity() >= 1024 {
++                events.events_b.shrink_to(64);
++            }
+         }
+     }
+ 
+@@ -266,3 +273,43 @@ unsafe impl<'a> SystemParam for &'a RemovedComponentEvents {
+         world.removed_components()
+     }
+ }
++
++#[cfg(all(test, target_arch = "wasm32"))]
++#[test]
++fn despawn_releases_empty_storage_and_preserves_removal_ids() {
++    #[derive(Component)]
++    struct Value(u32);
++
++    let mut world = World::new();
++    let id = world.register_component::<Value>();
++    let mut reader = EventCursor::default();
++    for start in [0, 1024] {
++        let survivor = world.spawn(Value(start)).id();
++        let table = world.entity(survivor).archetype().table_id();
++        let others: alloc::vec::Vec<_> = (1..1024)
++            .map(|i| world.spawn(Value(start + i)).id())
++            .collect();
++        let capacity = |world: &World| world.storages().tables.get(table).unwrap().capacity();
++        let full = capacity(&world);
++        for entity in others {
++            assert!(world.despawn(entity));
++        }
++        assert_eq!(capacity(&world), full);
++        assert_eq!(world.get::<Value>(survivor).unwrap().0, start);
++        assert!(world.despawn(survivor));
++        assert_eq!(capacity(&world), 64);
++
++        world.clear_trackers();
++        let events = world.removed_components().get(id).unwrap();
++        assert_eq!(events.len(), 1024);
++        let mut removals = reader.read_with_id(events);
++        for offset in 0..1024 {
++            let (_, event) = removals.next().unwrap();
++            assert_eq!(event.id, start as usize + offset);
++        }
++        world.clear_trackers();
++        let events = world.removed_components().get(id).unwrap();
++        assert!(events.is_empty());
++        assert_eq!(events.events_b.capacity(), 64);
++    }
++}
+diff --git a/crates/bevy_ecs/src/storage/table/mod.rs b/crates/bevy_ecs/src/storage/table/mod.rs
+index 0f80b77f513c41484130c07ceafd6697622a28bb..3fa4a7fd27274306510e4454b6874b059428cbc0 100644
+--- a/crates/bevy_ecs/src/storage/table/mod.rs
++++ b/crates/bevy_ecs/src/storage/table/mod.rs
+@@ -249,6 +249,20 @@ impl Table {
+         }
+         let is_last = row.as_usize() == last_element_index;
+         self.entities.swap_remove(row.as_usize());
++        // A large scene can leave an empty table and all its component columns
++        // allocated for the life of the web client. Keep a small reserve after
++        // the last despawn. Component moves use separate paths.
++        #[cfg(target_arch = "wasm32")]
++        if self.entities.is_empty() && self.capacity() >= 512 {
++            let old = NonZeroUsize::new(self.capacity()).unwrap();
++            self.entities.shrink_to(64);
++            let new = NonZeroUsize::new(self.capacity()).unwrap();
++            if new != old {
++                // SAFETY: The columns still have the old capacity and hold no
++                // live rows. Resize them to the entity vector's actual capacity.
++                unsafe { self.realloc_columns(old, new) };
++            }
++        }
+         if is_last {
+             None
+         } else {
