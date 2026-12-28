@@ -2323,10 +2323,13 @@ to the owner its scene metadata names
 ([decision](docs/adr/2026-11-21-community-genesis-place-owner.md)).
 
 Whether a World scene names a file is read by index, for a deleted photo's hashes
-(the rule is with the Camera upload routes below): `world_scenes_file_hashes_idx` and
+(the rule is with the Camera upload routes below) and for the files an expired World
+upload leaves, which are checked under the store lock: `world_scenes_file_hashes_idx` and
 `retired_world_scenes_file_hashes_idx`, GIN with `jsonb_path_ops` on
 `jsonb_path_query_array(entity, '$.content[*].hash')`, asked with `@>` one hash at
-a time. A query must spell the expression the same way to use them. The path is
+a time. The index only answers candidates, so each lookup reads the whole scene: the
+upload check looks up no hash that a scene it has read names. A query must
+spell the expression the same way to use them. The path is
 lax: it skips what a document does not have, so no document fails an insert or
 the build. `fastupdate` is off: with entries in a pending list the planner reads
 every document instead. Each scene insert therefore writes its hashes to the
