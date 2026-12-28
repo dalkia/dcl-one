@@ -306,7 +306,7 @@ struct Js {
     // were before any scene ran, with the name each is under
     global: Raw,
     builtins: [Raw; 4],
-    names: [qjs::JSAtom; 4],
+    fields: crate::places::Fields<4>,
     // `Symbol.iterator`, and names
     iterator_symbol: qjs::JSAtom,
     value: qjs::JSAtom,
@@ -470,15 +470,17 @@ unsafe fn copied(ctx: Context, value: Raw, copy: Raw, of: (usize, Key)) -> Raw {
 /// then the copy is the SDK's to make.
 unsafe fn builtins_are_intact(ctx: Context) -> bool {
     let js = js();
-    let is = |of: Raw, name: qjs::JSAtom, what: Raw| {
-        let found = qjs::JS_GetProperty(ctx, of, name);
+    let is = |of: Raw, field: usize| {
+        // Check the current value every time. A getter still needs a full property lookup.
+        if let Some(found) = js.fields.value(of, field) {
+            return found == js.builtins[field];
+        }
+        let found = qjs::JS_GetProperty(ctx, of, js.fields.name(field));
+        let same = found == js.builtins[field];
         qjs::JS_FreeValue(ctx, found);
-        found == what
+        same
     };
-    is(js.global, js.names[0], js.builtins[0])
-        && is(js.builtins[0], js.names[1], js.builtins[1])
-        && is(js.global, js.names[2], js.builtins[2])
-        && is(js.builtins[2], js.names[3], js.builtins[3])
+    is(js.global, 0) && is(js.builtins[0], 1) && is(js.global, 2) && is(js.builtins[2], 3)
 }
 
 /// `Object.freeze({ ...value })` of a plain object, as the interpreter does the two: the
@@ -1028,13 +1030,20 @@ unsafe extern "C" fn first(ctx: Context, _: Raw, argc: c_int, argv: *mut Raw) ->
     let cursor = with(|core| core.components[table].values.cursor());
     let found = loop {
         let next = with(|core| {
-            let (key, _) = core.components[table].values.next(&cursor)?;
-            Some((key, core.key_value(ctx, key)))
+            let component = &core.components[table];
+            let (key, value) = component.values.next(&cursor)?;
+            Some((
+                key,
+                core.key_value(ctx, key),
+                qjs::JS_DupValue(ctx, value),
+                component.copy,
+            ))
         });
-        let Some((key, entity)) = next else {
+        let Some((key, entity, value, copy)) = next else {
             break qjs::JS_NULL;
         };
-        let value = got(ctx, table, key, entity);
+        // The cursor already found the value. Release the core before a getter can run.
+        let value = copied(ctx, value, copy, (table, key));
         let held = match qjs::JS_IsException(value) {
             true => value,
             false => {
@@ -1255,12 +1264,7 @@ pub fn install<'js>(ctx: &Ctx<'js>) -> Result<Object<'js>> {
                 map_delete: part(3)?,
                 global: part(6)?,
                 builtins: [part(7)?, part(8)?, part(9)?, part(10)?],
-                names: [
-                    atom(c"Object"),
-                    atom(c"freeze"),
-                    atom(c"Array"),
-                    atom(c"isArray"),
-                ],
+                fields: crate::places::Fields::new(ctx, ["Object", "freeze", "Array", "isArray"]),
                 iterator_symbol: qjs::JS_ValueToAtom(raw, part(5)?),
                 value: atom(c"value"),
                 done: atom(c"done"),

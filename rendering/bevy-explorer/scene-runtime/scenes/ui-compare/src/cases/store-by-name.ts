@@ -66,6 +66,41 @@ export function storeByName() {
         say(`afterwards: ${found('two', 'late', 'three', '')}`)
         break
       }
+
+      // The first name can remove itself and change a later one during the search.
+      case 6: {
+        Object.defineProperty(Name.getMutable(b), 'value', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            Name.deleteFrom(b)
+            Name.getMutable(e).value = 'changed'
+            return 'removed'
+          }
+        })
+        say(`getter: ${find('changed')} ${Name.has(b)}`)
+        break
+      }
+
+      // Replacing a previously read built-in with a getter must affect the next copy.
+      case 7: {
+        const descriptor = Object.getOwnPropertyDescriptor(Object, 'freeze')!
+        let called = false
+        Object.defineProperty(Object, 'freeze', {
+          configurable: true,
+          get() {
+            called = true
+            return descriptor.value
+          }
+        })
+        try {
+          const match = find('changed')
+          say(`freeze getter: ${match} ${called}`)
+        } finally {
+          Object.defineProperty(Object, 'freeze', descriptor)
+        }
+        break
+      }
     }
   })
 }
