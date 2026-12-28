@@ -495,6 +495,10 @@ repository root.
 - **`repin bevy`** rebuilds the source from its upstream commit and series, records the tree ids
   and `rev`, and names that `rev` in both Cargo files. Use it after a change of `commit`, after a
   change of the series by hand, and after an `export` that stopped before its last write.
+- **Avatar preview.** After export or repin, copy the new revision into
+  `rendering/avatar-preview/Cargo.toml` and `Cargo.lock` if they use the changed source.
+  This separate workspace repeats only the patches it uses. The integration guard checks
+  those pins against the Explorer's.
 - **No workflow files.** A tree must hold nothing under `.github/workflows/`: GitHub refuses
   the push of such a commit from the CI job's token. A source whose upstream has a `.github`
   directory lists it in `exclude`; the tool fails a tree that still holds a workflow file.
