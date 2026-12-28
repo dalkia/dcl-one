@@ -1042,7 +1042,7 @@ unsafe extern "C" fn first(ctx: Context, _: Raw, argc: c_int, argv: *mut Raw) ->
         let Some((key, entity, value, copy)) = next else {
             break qjs::JS_NULL;
         };
-        // The cursor already found the value. Release the core before a getter can run.
+        // Keep our own reference and release the core first. A getter can remove this value.
         let value = copied(ctx, value, copy, (table, key));
         let held = match qjs::JS_IsException(value) {
             true => value,

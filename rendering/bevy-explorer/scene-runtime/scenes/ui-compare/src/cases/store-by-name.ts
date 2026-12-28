@@ -1,7 +1,7 @@
-// `engine.getEntityOrNullByName`, which the native core answers itself where it keeps the
-// Name component's values: names two entities have, the empty name, what is no name at all;
-// a name changed where it is, replaced, removed and put back (which moves the entity to the
-// end); and look-ups made in a loop that changes names as it goes.
+// The guest answers `engine.getEntityOrNullByName` from the Name component store.
+// Check duplicate, empty and missing names, replacements, deletion and reinsertion,
+// and renames during iteration. A getter can also remove the current name and change
+// a later one during a search. The last search reads `Object.freeze` through a getter.
 //
 // 512 a  one
 // 513 b  two
