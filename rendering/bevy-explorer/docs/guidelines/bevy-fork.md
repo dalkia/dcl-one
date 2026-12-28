@@ -225,7 +225,7 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
-  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy
+  `bevy_transform`, `bevy_text`, `bevy_ecs`, `bevy_pbr`) run in Explorer CI ("Test the patched Bevy
   crates"): they are git dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
@@ -235,7 +235,9 @@ across workers:
   and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
   For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
-  visible_material_groups`.
+  visible_material_groups`. For the `bevy_ecs` table shrink tests, run
+  `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_ecs --lib -- storage::table::tests::shrink::`.
+  Check that five tests passed. Cargo also exits successfully when the filter selects none.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
