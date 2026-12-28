@@ -113,6 +113,11 @@ and `mockWearables=once` only the first, so
 Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.
+The Emotes and Saved Outfits show the same for a failed read (`Couldn't load your emotes`,
+`Couldn't load your outfits`), each with a Retry of its own. The base emotes, which come with a failed
+read, stay in the grid, with `Couldn't load your other emotes` and Retry in the pager's place.
+`backpackLists.test.tsx` there has the
+reads, and `src/test/bridgeCatalog.test.ts` and `src/test/bridgeOutfits.test.ts` the bridge's answers.
 
 Not yet baselined: the map panel's failed reads (`features/map/panel/FailedList.tsx`: `Couldn't load
 the results`, `the events` or `the photos`, with Retry, in place of the lists' own empty states).
