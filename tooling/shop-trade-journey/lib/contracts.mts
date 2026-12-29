@@ -18,3 +18,8 @@ export const AMOY_TRADE_CONTRACTS = [
   "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d", // BidV2
   "0xe36abc9ec616c83caaa386541380829106149d68", // CollectionStore
 ];
+/** Publishes creators' collections, and takes the fee in MANA. */
+export const AMOY_COLLECTION_MANAGER = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849" as const;
+/** What a publication names: they decide the collection's address, and who can approve it. */
+export const AMOY_FORWARDER = "0x7b1fe9de545b22cb553766817b84d655ce8121c9" as const;
+export const AMOY_COLLECTION_FACTORY = "0x802de0c509add2ee29de24de7225daaff4741c43" as const;
